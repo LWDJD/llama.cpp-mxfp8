@@ -589,6 +589,46 @@ void dequantize_row_mxfp4(const block_mxfp4 * GGML_RESTRICT x, float * GGML_REST
     }
 }
 
+// Reference MXFP8 encoder: per 32-value group, round-to-nearest-even E4M3 with UE8M0 power-of-two scale.
+size_t quantize_row_mxfp8_ref(const float * GGML_RESTRICT x, block_mxfp8 * GGML_RESTRICT y, int64_t k) {
+    static const int qk     = QK_MXFP8;
+    static const int qk_sub = QK_MXFP8_SUB;
+    static const int n_sub  = QK_MXFP8 / QK_MXFP8_SUB;
+
+    GGML_ASSERT(k % qk == 0);
+
+    const int nb = k / qk;
+
+    for (int i = 0; i < nb; i++) {
+        for (int s = 0; s < n_sub; ++s) {
+            const float * xb = x + i*qk + s*qk_sub;
+
+            float amax = 0.0f;
+            for (int j = 0; j < qk_sub; ++j) {
+                amax = MAX(amax, fabsf(xb[j]));
+            }
+
+            int e = 127;
+            if (amax > 0.0f) {
+                // largest power of two <= amax/448 (448 = max E4M3 magnitude), clamped to UE8M0 range
+                e = (int) floorf(log2f(amax / 448.0f)) + 127;
+                if (e > 126) e = 126;   // keep code < 0x7F (0x7F is NaN-ish)
+            }
+            float d = ldexpf(1.0f, e - 127);
+
+            y[i].e[s] = (uint8_t) e;
+            for (int j = 0; j < qk_sub; ++j) {
+                float v = xb[j]/d;
+                if (v >  448.0f) v =  448.0f;
+                if (v < -448.0f) v = -448.0f;
+                y[i].qs[s][j] = ggml_fp32_to_f8_e4m3(v);
+            }
+        }
+    }
+
+    return (size_t) nb * sizeof(block_mxfp8);
+}
+
 void dequantize_row_mxfp8(const block_mxfp8 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
     static const int qk     = QK_MXFP8;
     static const int qk_sub = QK_MXFP8_SUB;
@@ -2341,6 +2381,12 @@ size_t quantize_nvfp4(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst,
     GGML_UNUSED(quant_weights);
     quantize_row_nvfp4_ref(src, dst, (int64_t)nrow*n_per_row);
     return nrow * ggml_row_size(GGML_TYPE_NVFP4, n_per_row);
+}
+
+size_t quantize_mxfp8(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrow, int64_t n_per_row, const float * quant_weights) {
+    GGML_UNUSED(quant_weights);
+    quantize_row_mxfp8_ref(src, dst, (int64_t)nrow*n_per_row);
+    return nrow * ggml_row_size(GGML_TYPE_MXFP8, n_per_row);
 }
 
 size_t quantize_f8_e4m3(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrow, int64_t n_per_row, const float * quant_weights) {

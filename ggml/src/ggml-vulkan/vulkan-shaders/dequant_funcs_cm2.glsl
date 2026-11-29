@@ -1360,6 +1360,34 @@ f16vec4 dequantFuncMXFP4_v(const in decodeBufMXFP4 bl, const in uint blockCoords
 }
 #endif
 
+#if defined(DATA_A_MXFP8)
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer decodeBufMXFP8 {
+   readonly block_mxfp8 block;
+};
+
+float16_t dequantFuncMXFP8(const in decodeBufMXFP8 bl, const in uint blockCoords[2], const in uint coordInBlock[2])
+{
+    const uint idx = coordInBlock[1];
+    const uint isub = idx >> 5;
+    const uint j    = idx & 31u;
+    const float d = e8m0_to_fp32(bl.block.e[isub]);
+    return float16_t(e4m3_to_fp32(bl.block.qs[isub][j]) * d);
+}
+
+f16vec4 dequantFuncMXFP8_v(const in decodeBufMXFP8 bl, const in uint blockCoords[2], const in uint coordInBlock[2])
+{
+    const uint idx = coordInBlock[1];
+    const uint isub = idx >> 5;
+    const uint j    = idx & 31u;
+    const float d = e8m0_to_fp32(bl.block.e[isub]);
+    return f16vec4(
+        float16_t(e4m3_to_fp32(bl.block.qs[isub][j + 0u]) * d),
+        float16_t(e4m3_to_fp32(bl.block.qs[isub][j + 1u]) * d),
+        float16_t(e4m3_to_fp32(bl.block.qs[isub][j + 2u]) * d),
+        float16_t(e4m3_to_fp32(bl.block.qs[isub][j + 3u]) * d));
+}
+#endif
+
 #if defined(DATA_A_NVFP4)
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer decodeBufNVFP4 {
    readonly block_nvfp4 block;
@@ -1487,6 +1515,9 @@ f16vec4 dequantFuncNVFP4_v(const in decodeBufNVFP4 bl, const in uint blockCoords
 #elif defined(DATA_A_MXFP4)
 #define dequantFuncA dequantFuncMXFP4
 #define dequantFuncA_v dequantFuncMXFP4_v
+#elif defined(DATA_A_MXFP8)
+#define dequantFuncA dequantFuncMXFP8
+#define dequantFuncA_v dequantFuncMXFP8_v
 #elif defined(DATA_A_NVFP4)
 #define dequantFuncA dequantFuncNVFP4
 #define dequantFuncA_v dequantFuncNVFP4_v

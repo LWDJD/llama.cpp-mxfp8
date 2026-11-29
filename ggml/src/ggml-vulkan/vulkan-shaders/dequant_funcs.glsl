@@ -544,6 +544,24 @@ vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
 }
 #endif
 
+#if defined(DATA_A_MXFP8)
+vec2 dequantize(uint ib, uint iqs, uint a_offset) {
+    const uint s = iqs >> 5;          // sub-block index, 32 values each
+    const uint j = iqs & 31;
+    const float d = e8m0_to_fp32(data_a[a_offset + ib].e[s]);
+    const float v = e4m3_to_fp32(data_a[a_offset + ib].qs[s][j]);
+    return vec2(v * d, v * d);
+}
+vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
+    const vec2 v0 = dequantize(ib, iqs, a_offset);
+    const vec2 v1 = dequantize(ib, iqs + 2u, a_offset);
+    return vec4(v0.x, v0.y, v1.x, v1.y);
+}
+vec2 get_dm(uint ib, uint a_offset) {
+    return vec2(1.0, 0.0);   // per-32 scale is applied inside dequantize()
+}
+#endif
+
 #if defined(DATA_A_F32) || defined(DATA_A_F16) || defined(DATA_A_BF16)
 vec2 get_dm(uint ib, uint a_offset) {
     return vec2(0, 0);

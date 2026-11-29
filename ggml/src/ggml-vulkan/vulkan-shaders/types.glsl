@@ -1870,6 +1870,37 @@ struct block_nvfp4_packed32
 #define A_TYPE_PACKED32 block_nvfp4_packed32
 #endif
 
+#define QUANT_K_MXFP8 256
+#define QUANT_K_MXFP8_SUB 32
+#define QUANT_R_MXFP8 1
+
+struct block_mxfp8
+{
+    uint8_t e[QUANT_K_MXFP8 / QUANT_K_MXFP8_SUB];
+    uint8_t qs[QUANT_K_MXFP8 / QUANT_K_MXFP8_SUB][QUANT_K_MXFP8_SUB];
+};
+
+struct block_mxfp8_packed16
+{
+    uint16_t e[QUANT_K_MXFP8 / QUANT_K_MXFP8_SUB];
+    uint16_t qs[QUANT_K_MXFP8 / QUANT_K_MXFP8_SUB][QUANT_K_MXFP8_SUB / 2];
+};
+
+struct block_mxfp8_packed32
+{
+    uint32_t e[QUANT_K_MXFP8 / QUANT_K_MXFP8_SUB];
+    uint32_t qs[QUANT_K_MXFP8 / QUANT_K_MXFP8_SUB][QUANT_K_MXFP8_SUB / 4];
+};
+
+#if defined(DATA_A_MXFP8)
+#define QUANT_K QUANT_K_MXFP8
+#define QUANT_R QUANT_R_MXFP8
+#define QUANT_AUXF 1
+#define A_TYPE block_mxfp8
+#define A_TYPE_PACKED16 block_mxfp8_packed16
+#define A_TYPE_PACKED32 block_mxfp8_packed32
+#endif
+
 #if defined(DATA_A_IQ4_NL) || defined(DATA_A_IQ4_XS)
 const int8_t kvalues_iq4nl_const[16] = {
     int8_t(-127), int8_t(-104), int8_t(-83), int8_t(-65), int8_t(-49), int8_t(-35), int8_t(-22), int8_t(-10),
@@ -2010,6 +2041,30 @@ float e8m0_to_fp32(uint8_t x) {
     return uintBitsToFloat(bits);
 }
 
+#if defined(DATA_A_MXFP8)
+float e4m3_to_fp32(uint8_t x) {
+#if defined(USE_OCP_FP4)
+    if ((x & uint8_t(0x7F)) == uint8_t(0x7F)) {
+        return 0.0;
+    }
+    return float(uintBitsToFloate4m3EXT(x));
+#else
+    const uint mag = uint(x & uint8_t(0x7F));
+    if (mag == 0x7Fu) {
+        return 0.0;
+    }
+    const uint exp = mag >> 3;
+    const uint man = mag & 7u;
+    float v;
+    if (exp == 0u) {
+        v = float(man) * (1.0 / 512.0);
+    } else {
+        v = uintBitsToFloat((exp + 120u) << 23 | (man << 20));
+    }
+    return (uint(x) & 0x80u) != 0u ? -v : v;
+#endif
+}
+#endif
 #if defined(DATA_A_NVFP4)
 #if defined(USE_OCP_FP4)
 floate4m3_t ue4m3_from_bits(uint8_t x) {

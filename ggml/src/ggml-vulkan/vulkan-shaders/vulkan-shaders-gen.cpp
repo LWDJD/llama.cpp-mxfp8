@@ -72,6 +72,7 @@ const std::vector<std::string> type_names = {
     "iq4_nl",
     "mxfp4",
     "nvfp4",
+    "mxfp8",
     "tq1_0",
     "tq2_0",
     "bf16",
