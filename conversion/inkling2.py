@@ -89,16 +89,16 @@ def _repack_mxfp8_rows(data: np.ndarray, scale: np.ndarray) -> np.ndarray:
     # data: [rows, cols] uint8 E4M3 ; scale: [rows, cols/32] uint8 UE8M0 -> [rows, n_super*264] uint8
     rows, cols = data.shape
     n_sub = cols // 32
-    n_super = n_sub // 8
-    assert n_sub % 8 == 0
-    sc = scale.reshape(rows, n_super, 8)
-    qs = data.reshape(rows, n_super, 8, 32)
-    return np.concatenate([sc, qs.reshape(rows, n_super, 256)], axis=-1).reshape(rows, n_super * 264)
+    n_super = n_sub // 4
+    assert n_sub % 4 == 0
+    sc = scale.reshape(rows, n_super, 4)
+    qs = data.reshape(rows, n_super, 4, 32)
+    return np.concatenate([sc, qs.reshape(rows, n_super, 128)], axis=-1).reshape(rows, n_super * 132)
 
 
 def _repack_mxfp8_expert(weight: Callable[[], Tensor], scale: Callable[[], Tensor], name: str, expert: int, w13: bool) -> np.ndarray:
-    data = LazyTorchTensor.to_eager(weight()[expert]).numpy()
-    sc   = LazyTorchTensor.to_eager(scale()[expert]).numpy()
+    data = LazyTorchTensor.to_eager(weight()[expert].view(torch.uint8)).numpy()
+    sc   = LazyTorchTensor.to_eager(scale()[expert].view(torch.uint8)).numpy()
     if data.dtype != np.uint8:
         raise ValueError(f"Inkling2: {name}: expected E4M3 data, got {data.dtype}")
     out = _repack_mxfp8_rows(data.view(np.uint8), sc.view(np.uint8))
@@ -213,11 +213,11 @@ class Inkling2Model(TextModel):
                 logger.warning("Inkling2: %s: %d columns are not a multiple of 64; dequantizing NVFP4", name, cols)
                 preserve_nvfp4 = False
             chunks: list[Callable[[], np.ndarray]]
-            preserve_mxfp8 = (not nvfp4) and self._preserve_nvfp4 and cols % 256 == 0
+            preserve_mxfp8 = (not nvfp4) and self._preserve_nvfp4 and cols % 128 == 0
             if preserve_mxfp8:
                 # keep the E4M3 values and UE8M0 exponents in their original bit pattern
                 chunks = [partial(_repack_mxfp8_expert, weight, scale, name, expert, w13) for expert in range(experts)]
-                byte_shape = (experts, rows, cols // 256 * 264)
+                byte_shape = (experts, rows, cols // 128 * 132)
                 self._native_experts[name] = (gguf.LazyChunkedTensor(chunks, byte_shape, np.uint8), np.zeros(1, dtype=np.float32))
                 self._native_mxfp8[name] = True
             elif preserve_nvfp4:

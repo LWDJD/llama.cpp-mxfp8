@@ -218,7 +218,7 @@ typedef struct {
 } block_mxfp4;
 static_assert(sizeof(block_mxfp4) == sizeof(uint8_t) + QK_MXFP4/2, "wrong mxfp4 block size/padding");
 
-#define QK_MXFP8     256
+#define QK_MXFP8     128
 #define QK_MXFP8_SUB 32
 
 typedef struct {

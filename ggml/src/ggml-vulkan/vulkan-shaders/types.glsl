@@ -1870,7 +1870,7 @@ struct block_nvfp4_packed32
 #define A_TYPE_PACKED32 block_nvfp4_packed32
 #endif
 
-#define QUANT_K_MXFP8 256
+#define QUANT_K_MXFP8 128
 #define QUANT_K_MXFP8_SUB 32
 #define QUANT_R_MXFP8 1
 

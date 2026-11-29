@@ -12,14 +12,14 @@ void main() {
 
 
     const uint tid = gl_LocalInvocationID.x % 64;
-    const uint isub = tid / 8;
-    const uint ir   = tid % 8;
-    const uint ib = 8 * i + ir;
-    if (ib >= p.nel / 256) {
+    const uint isub = tid / 16;
+    const uint ir   = tid % 16;
+    const uint ib = 4 * i + ir;
+    if (ib >= p.nel / 128) {
         return;
     }
 
-    const uint b_idx = 2048 * i + 256 * ir + 32 * isub;
+    const uint b_idx = 1024 * i + 128 * ir + 32 * isub;
     const float d = e8m0_to_fp32(data_a[ib].e[isub]);
 
     [[unroll]] for (uint l = 0; l < 32; ++l) {

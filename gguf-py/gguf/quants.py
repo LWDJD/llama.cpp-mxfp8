@@ -221,10 +221,10 @@ class BF16(__Quant, qtype=GGMLQuantizationType.BF16):
 
 class MXFP8(__Quant, qtype=GGMLQuantizationType.MXFP8):
     # 256 values per block: 8 x UE8M0 scales (one per 32 values) + 8 x 32 E4M3 bytes
-    qk = 256
+    qk = 128
     qk_sub = 32
-    n_sub = 8
-    block_bytes = 264
+    n_sub = 4
+    block_bytes = 132
 
     @classmethod
     def quantize_blocks(cls, blocks: np.ndarray) -> np.ndarray:

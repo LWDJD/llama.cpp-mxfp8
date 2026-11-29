@@ -7764,7 +7764,7 @@ GGML_QUANT_SIZES: dict[GGMLQuantizationType, tuple[int, int]] = {
     GGMLQuantizationType.Q1_0:    (128, 2 + 16),
     GGMLQuantizationType.Q2_0:    (64, 2 + 16),
     GGMLQuantizationType.F8_E4M3: (1, 1),
-    GGMLQuantizationType.MXFP8:   (256, 8 + 256),
+    GGMLQuantizationType.MXFP8:   (128, 4 + 128),
 }
 
 
