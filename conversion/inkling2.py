@@ -85,6 +85,26 @@ def _repack_nvfp4_expert(weight: Callable[[], Tensor], scale: Callable[[], Tenso
     return np.concatenate([_repack_nvfp4_rows(packed[half::2], scales[half::2], name, expert) for half in (0, 1)])
 
 
+def _repack_mxfp8_rows(data: np.ndarray, scale: np.ndarray) -> np.ndarray:
+    # data: [rows, cols] uint8 E4M3 ; scale: [rows, cols/32] uint8 UE8M0 -> [rows, n_super*264] uint8
+    rows, cols = data.shape
+    n_sub = cols // 32
+    n_super = n_sub // 8
+    assert n_sub % 8 == 0
+    sc = scale.reshape(rows, n_super, 8)
+    qs = data.reshape(rows, n_super, 8, 32)
+    return np.concatenate([sc, qs.reshape(rows, n_super, 256)], axis=-1).reshape(rows, n_super * 264)
+
+
+def _repack_mxfp8_expert(weight: Callable[[], Tensor], scale: Callable[[], Tensor], name: str, expert: int, w13: bool) -> np.ndarray:
+    data = LazyTorchTensor.to_eager(weight()[expert]).numpy()
+    sc   = LazyTorchTensor.to_eager(scale()[expert]).numpy()
+    if data.dtype != np.uint8:
+        raise ValueError(f"Inkling2: {name}: expected E4M3 data, got {data.dtype}")
+    out = _repack_mxfp8_rows(data.view(np.uint8), sc.view(np.uint8))
+    return np.concatenate([out[half::2] for half in (0, 1)]) if w13 else out
+
+
 def _is_inkling2(dir_model: Path) -> bool:
     if not (dir_model / "config.json").is_file():
         return False
@@ -108,6 +128,7 @@ class Inkling2Model(TextModel):
         self._expert_quant: dict[str, dict] = {}
         self._packed_experts: dict[str, gguf.LazyChunkedTensor] = {}
         self._native_experts: dict[str, tuple[gguf.LazyChunkedTensor, np.ndarray]] = {}
+        self._native_mxfp8: dict[str, bool] = {}
         self._preserve_nvfp4 = ftype == gguf.LlamaFileType.GUESSED
         quant_path = dir_model / "hf_quant_config.json"
         if quant_path.is_file():
@@ -192,7 +213,14 @@ class Inkling2Model(TextModel):
                 logger.warning("Inkling2: %s: %d columns are not a multiple of 64; dequantizing NVFP4", name, cols)
                 preserve_nvfp4 = False
             chunks: list[Callable[[], np.ndarray]]
-            if preserve_nvfp4:
+            preserve_mxfp8 = (not nvfp4) and self._preserve_nvfp4 and cols % 256 == 0
+            if preserve_mxfp8:
+                # keep the E4M3 values and UE8M0 exponents in their original bit pattern
+                chunks = [partial(_repack_mxfp8_expert, weight, scale, name, expert, w13) for expert in range(experts)]
+                byte_shape = (experts, rows, cols // 256 * 264)
+                self._native_experts[name] = (gguf.LazyChunkedTensor(chunks, byte_shape, np.uint8), np.zeros(1, dtype=np.float32))
+                self._native_mxfp8[name] = True
+            elif preserve_nvfp4:
                 assert amax is not None and denominator is not None
                 a = LazyTorchTensor.to_eager(amax()).numpy().astype(np.float32)
                 d = LazyTorchTensor.to_eager(denominator()).numpy().astype(np.float32)
@@ -304,11 +332,13 @@ class Inkling2Model(TextModel):
             target = name.replace(".w13_weight", ".gate_up_proj").replace(".w2_weight", ".down_proj")
             new_name = self.map_tensor_name(target, try_suffixes=()) + ".weight"
             packed, scale = self._native_experts[name]
-            shape = gguf.quant_shape_from_byte_shape(packed.shape, gguf.GGMLQuantizationType.NVFP4)
+            native_type = gguf.GGMLQuantizationType.MXFP8 if name in self._native_mxfp8 else gguf.GGMLQuantizationType.NVFP4
+            shape = gguf.quant_shape_from_byte_shape(packed.shape, native_type)
             shape_str = f"{{{', '.join(str(n) for n in reversed(shape))}}}"
-            logger.info(f"{new_name}, NVFP4 --> NVFP4, shape = {shape_str}")
-            self.gguf_writer.add_tensor(new_name, cast("np.ndarray", packed), raw_dtype=gguf.GGMLQuantizationType.NVFP4)
-            self._write_scales_tensor(new_name.removesuffix(".weight") + ".scale", scale.tolist())
+            logger.info(f"{new_name}, {native_type.name} --> {native_type.name}, shape = {shape_str}")
+            self.gguf_writer.add_tensor(new_name, cast("np.ndarray", packed), raw_dtype=native_type)
+            if native_type != gguf.GGMLQuantizationType.MXFP8:
+                self._write_scales_tensor(new_name.removesuffix(".weight") + ".scale", scale.tolist())
             return
         if name in self._packed_experts:
             target = name.replace(".w13_weight", ".gate_up_proj").replace(".w2_weight", ".down_proj")
