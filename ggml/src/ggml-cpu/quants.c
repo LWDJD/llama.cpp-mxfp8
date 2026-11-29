@@ -331,6 +331,39 @@ void ggml_vec_dot_mxfp4_q8_0_generic(int n, float * GGML_RESTRICT s, size_t bs, 
     *s = sumf;
 }
 
+// MXFP8: block of 256 elements = 8 sub-blocks of 32 = 8 q8_0 blocks
+void ggml_vec_dot_mxfp8_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+    assert(nrc == 1);
+    UNUSED(nrc);
+    UNUSED(bx);
+    UNUSED(by);
+    UNUSED(bs);
+    assert(n % QK_MXFP8 == 0);
+
+    const block_mxfp8   * GGML_RESTRICT x = vx;
+    const block_q8_0    * GGML_RESTRICT y = vy;
+
+    const int nb = n / QK_MXFP8;
+
+    float sumf = 0;
+
+    for (int ib = 0; ib < nb; ++ib) {
+        for (int s_idx = 0; s_idx < QK_MXFP8 / QK_MXFP8_SUB; ++s_idx) {
+            const float d = GGML_E8M0_TO_FP32(x[ib].e[s_idx]);
+            const float dy = GGML_CPU_FP16_TO_FP32(y[(QK_MXFP8/QK_MXFP8_SUB)*ib + s_idx].d);
+
+            float sumi = 0;
+            for (int j = 0; j < QK_MXFP8_SUB; ++j) {
+                const float w = ggml_f8_e4m3_to_fp32(x[ib].qs[s_idx][j]);
+                const int8_t a = (int8_t) y[(QK_MXFP8/QK_MXFP8_SUB)*ib + s_idx].qs[j];
+                sumi += a * w;
+            }
+            sumf += dy * d * sumi;
+        }
+    }
+    *s = sumf;
+}
+
 // NVFP4: super-block of 64 elements = 4 sub-blocks of 16 = 2 q8_0 blocks
 void ggml_vec_dot_nvfp4_q8_0_generic(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
     assert(nrc == 1);

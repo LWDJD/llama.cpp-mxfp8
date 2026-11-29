@@ -219,6 +219,40 @@ class BF16(__Quant, qtype=GGMLQuantizationType.BF16):
         return (blocks.view(np.int16).astype(np.int32) << 16).view(np.float32)
 
 
+class MXFP8(__Quant, qtype=GGMLQuantizationType.MXFP8):
+    # 256 values per block: 8 x UE8M0 scales (one per 32 values) + 8 x 32 E4M3 bytes
+    qk = 256
+    qk_sub = 32
+    n_sub = 8
+
+    @classmethod
+    def quantize_blocks(cls, blocks: np.ndarray) -> np.ndarray:
+        raise QuantError("MXFP8 is a storage-only format; quantize from float via the C path")
+
+    @classmethod
+    def dequantize_blocks(cls, blocks: np.ndarray) -> np.ndarray:
+        # blocks: (n_blocks, 264) uint8 -> (n_blocks, n_sub, 32) float32
+        raw = blocks.view(np.uint8).reshape(blocks.shape[0], cls.n_sub, 1 + cls.qk_sub)
+        sc  = raw[:, :, 0].astype(np.uint32)
+        # UE8M0: value = 2^(e-127); e == 0 maps to 2^-127 (denormal, see ggml_e8m0_to_fp32)
+        sc = np.where(sc == 0, np.uint32(0x00400000), sc << np.uint32(23)).view(np.float32)
+        q  = raw[:, :, 1:].astype(np.uint8).view(np.uint8)
+        vals = np.where(q & 0x80, -1.0, 1.0).astype(np.float32) * mxfp8_e4m3_magnitude(q & 0x7F)
+        return (vals * sc[:, :, None]).reshape(blocks.shape[0], cls.qk)
+
+
+def mxfp8_e4m3_magnitude(code: np.ndarray) -> np.ndarray:
+    """E4M3 (OCP, no infinities) magnitude for 7-bit codes, as float32."""
+    c = code.astype(np.uint32)
+    expo = ((c >> 3) & 0xF).astype(np.int32)
+    mant = (c & 0x7).astype(np.float32)
+    out = np.where(expo == 0,
+                   np.ldexp(mant, np.full_like(expo, -9)),
+                   np.ldexp(1.0 + mant / 8.0, expo - 7)).astype(np.float32)
+    out[(c & 0x7F) == 0x7F] = np.nan
+    return out
+
+
 class Q4_0(__Quant, qtype=GGMLQuantizationType.Q4_0):
     @classmethod
     def quantize_blocks(cls, blocks: np.ndarray) -> np.ndarray:
