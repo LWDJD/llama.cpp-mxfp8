@@ -224,6 +224,7 @@ class MXFP8(__Quant, qtype=GGMLQuantizationType.MXFP8):
     qk = 256
     qk_sub = 32
     n_sub = 8
+    block_bytes = 264
 
     @classmethod
     def quantize_blocks(cls, blocks: np.ndarray) -> np.ndarray:
@@ -231,14 +232,15 @@ class MXFP8(__Quant, qtype=GGMLQuantizationType.MXFP8):
 
     @classmethod
     def dequantize_blocks(cls, blocks: np.ndarray) -> np.ndarray:
-        # blocks: (n_blocks, 264) uint8 -> (n_blocks, n_sub, 32) float32
-        raw = blocks.view(np.uint8).reshape(blocks.shape[0], cls.n_sub, 1 + cls.qk_sub)
-        sc  = raw[:, :, 0].astype(np.uint32)
-        # UE8M0: value = 2^(e-127); e == 0 maps to 2^-127 (denormal, see ggml_e8m0_to_fp32)
-        sc = np.where(sc == 0, np.uint32(0x00400000), sc << np.uint32(23)).view(np.float32)
-        q  = raw[:, :, 1:].astype(np.uint8).view(np.uint8)
-        vals = np.where(q & 0x80, -1.0, 1.0).astype(np.float32) * mxfp8_e4m3_magnitude(q & 0x7F)
-        return (vals * sc[:, :, None]).reshape(blocks.shape[0], cls.qk)
+        # ggml layout: [8 UE8M0 bytes][8 x 32 E4M3 bytes] = 264 bytes per 256 values
+        raw = blocks.astype(np.uint8).reshape(blocks.shape[0], cls.block_bytes)
+        sc  = raw[:, :cls.n_sub].astype(np.uint32)
+        q   = raw[:, cls.n_sub:].reshape(blocks.shape[0], cls.n_sub, cls.qk_sub)
+        # UE8M0: value = 2^(e-127); e == 0 maps to 2^-127 (see ggml_e8m0_to_fp32)
+        sc32 = np.where(sc == 0, np.uint32(0x00400000), np.left_shift(sc, np.uint32(23))).astype(np.uint32)
+        d = sc32.view(np.float32)
+        vals = np.where((q & 0x80) != 0, -1.0, 1.0).astype(np.float32) * mxfp8_e4m3_magnitude(q & 0x7F)
+        return (vals * d[:, :, None]).reshape(blocks.shape[0], cls.qk)
 
 
 def mxfp8_e4m3_magnitude(code: np.ndarray) -> np.ndarray:
