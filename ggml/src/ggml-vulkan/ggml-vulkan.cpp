@@ -8908,43 +8908,46 @@ static void ggml_vk_mul_mat_vec_id_q_f16(ggml_backend_vk_context * ctx, vk_conte
 }
 
 // applies the weight scale of a finished MUL_MAT / MUL_MAT_ID result in place
-// applies the weight scale of a finished MUL_MAT / MUL_MAT_ID result in place
-// applies the weight scale of a finished MUL_MAT / MUL_MAT_ID result in place
-static void ggml_vk_mul_mat_scale(ggml_backend_vk_context * ctx, vk_context& subctx, ggml_tensor * dst) {
-    const ggml_tensor * scale = ggml_get_src_scale(dst, 0);
+// mm carries the scale and the ids, out is where the matmul wrote (they differ when ops were fused)
+static void ggml_vk_mul_mat_scale(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * mm, ggml_tensor * out) {
+    const ggml_tensor * scale = ggml_get_src_scale(mm, 0);
     GGML_ASSERT(scale != nullptr && scale->type == GGML_TYPE_F32);
-    GGML_ASSERT(ggml_is_contiguous(dst) && dst->type == GGML_TYPE_F32);
+    GGML_ASSERT(ggml_is_contiguous(out) && out->type == GGML_TYPE_F32);
 
-    const bool is_id = dst->op == GGML_OP_MUL_MAT_ID;
-    const ggml_tensor * ids = is_id ? dst->src[2] : nullptr;
-    const ggml_tensor * src0 = dst->src[0];
+    const bool is_id = mm->op == GGML_OP_MUL_MAT_ID;
+    const ggml_tensor * ids = is_id ? mm->src[2] : nullptr;
+    const ggml_tensor * src0 = mm->src[0];
 
     // same classification as ggml_compute_forward_mul_mat_id_scale
     const uint32_t mode = !is_id ? 0u :
-        (scale->ne[0] == dst->ne[0] && scale->ne[1] == src0->ne[2]) ? 2u :
-        (ggml_nelements(scale) == src0->ne[2])                      ? 1u : 0u;
+        (scale->ne[0] == out->ne[0] && scale->ne[1] == src0->ne[2]) ? 2u :
+        (ggml_nelements(scale) == src0->ne[2])                       ? 1u : 0u;
 
     const vk_mat_mat_scale_push_constants pc = {
-        (uint32_t)dst->ne[0],
-        (uint32_t)dst->ne[1],
-        (uint32_t)dst->ne[2],
-        (uint32_t)dst->ne[3],
+        (uint32_t)out->ne[0],
+        (uint32_t)out->ne[1],
+        (uint32_t)out->ne[2],
+        (uint32_t)out->ne[3],
         mode,
         (uint32_t)(is_id ? ids->nb[0] / sizeof(int32_t) : 0),
         (uint32_t)(is_id ? ids->nb[1] / sizeof(int32_t) : 0),
         (uint32_t)(scale->nb[0] / sizeof(float)),
         (uint32_t)(scale->nb[1] / sizeof(float)),
     };
-    // the matmul wrote dst earlier in this command buffer
+
+    // the matmul wrote out earlier in this command buffer
     ggml_vk_sync_buffers(ctx, subctx);
 
-    const vk_subbuffer d_D     = ggml_vk_tensor_subbuffer(ctx, dst);
+    const vk_subbuffer d_D     = ggml_vk_tensor_subbuffer(ctx, out);
     const vk_subbuffer d_scale = ggml_vk_tensor_subbuffer(ctx, scale);
     const vk_subbuffer d_ids   = is_id ? ggml_vk_tensor_subbuffer(ctx, ids) : d_scale;
 
+    const uint32_t n_wg = mode == 0 ? (uint32_t)CEIL_DIV(ggml_nelements(out), 512)
+                                    : (uint32_t)(out->ne[1] * out->ne[2]);
+
     ggml_pipeline_request_descriptor_sets(ctx, ctx->device->pipeline_mul_mat_scale_f32, 1);
     ggml_vk_dispatch_pipeline(ctx, subctx, ctx->device->pipeline_mul_mat_scale_f32,
-        { d_D, d_scale, d_ids }, pc, { mode == 0 ? (uint32_t)CEIL_DIV(ggml_nelements(dst), 512) : (uint32_t)(dst->ne[1] * dst->ne[2]), 1, 1 });
+        { d_D, d_scale, d_ids }, pc, { n_wg, 1, 1 });
     ggml_vk_sync_buffers(ctx, subctx);
 }
 
@@ -14019,14 +14022,14 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
     case GGML_OP_MUL_MAT:
         ggml_vk_mul_mat(ctx, compute_ctx, cgraph, node_idx);
         if (ggml_get_src_scale(node, 0) != nullptr) {
-            ggml_vk_mul_mat_scale(ctx, compute_ctx, cgraph->nodes[node_idx + ctx->num_additional_fused_ops]);
+            ggml_vk_mul_mat_scale(ctx, compute_ctx, node, cgraph->nodes[node_idx + ctx->num_additional_fused_ops]);
         }
 
         break;
     case GGML_OP_MUL_MAT_ID:
         ggml_vk_mul_mat_id(ctx, compute_ctx, cgraph, node_idx);
         if (ggml_get_src_scale(node, 0) != nullptr) {
-            ggml_vk_mul_mat_scale(ctx, compute_ctx, cgraph->nodes[node_idx + ctx->num_additional_fused_ops]);
+            ggml_vk_mul_mat_scale(ctx, compute_ctx, node, cgraph->nodes[node_idx + ctx->num_additional_fused_ops]);
         }
 
         break;
