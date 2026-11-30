@@ -2041,7 +2041,7 @@ float e8m0_to_fp32(uint8_t x) {
     return uintBitsToFloat(bits);
 }
 
-#if defined(DATA_A_MXFP8)
+#if defined(DATA_A_MXFP8) || defined(MULMAT_QUANT)
 float e4m3_to_fp32(uint8_t x) {
 #if defined(USE_OCP_FP4)
     if ((x & uint8_t(0x7F)) == uint8_t(0x7F)) {

@@ -598,6 +598,17 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
         const vec2 q = (vec2(unpack8(ql | (qh << 4)).xy) - 32) * dscale;
 
         store_a(col, k_pair, FLOAT_TYPEV2(q.x, q.y));
+    } else if (MmTypeA == GGML_TYPE_MXFP8) {
+        const uint idx = pos_a + col * p.stride_a / mm_load_vec_a() + row;
+        const uint k_pair = row * mm_load_vec_a() / 2;
+
+        const uint ib   = idx / 64u;                 // 128 values per block, 2 per idx
+        const uint isub = (idx % 64u) / 16u;         // 32 values per sub-block
+        const uint j    = (idx % 16u) * 2u;
+
+        const float d = e8m0_to_fp32(a_mxfp8.data[ib].e[isub]);
+        store_a(col, k_pair, FLOAT_TYPEV2(e4m3_to_fp32(a_mxfp8.data[ib].qs[isub][j    ]) * d,
+                                          e4m3_to_fp32(a_mxfp8.data[ib].qs[isub][j + 1u]) * d));
     } else if (MmTypeA == GGML_TYPE_TQ1_0) {
         const uint idx = pos_a + col * p.stride_a / mm_load_vec_a() + row;
 
