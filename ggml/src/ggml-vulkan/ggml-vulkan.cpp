@@ -16808,8 +16808,12 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
         if (op->op == GGML_OP_MUL_MAT && ggml_nelements(w_scale) != 1) {
             return false;
         }
-        if (op->op == GGML_OP_MUL_MAT_ID && ggml_nelements(w_scale) != op->src[0]->ne[2]) {
-            return false;
+        if (op->op == GGML_OP_MUL_MAT_ID) {
+            const bool per_expert = ggml_nelements(w_scale) == op->src[0]->ne[2];
+            const bool per_ch_exp = w_scale->ne[0] == op->ne[0] && w_scale->ne[1] == op->src[0]->ne[2];
+            if (!per_expert && !per_ch_exp) {
+                return false;
+            }
         }
     }
 
