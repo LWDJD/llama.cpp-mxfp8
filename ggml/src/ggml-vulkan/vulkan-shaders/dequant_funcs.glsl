@@ -545,12 +545,13 @@ vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
 #endif
 
 #if defined(DATA_A_MXFP8)
+// one iqs advances two values, matching the QUANT_R == 1 contract
 vec2 dequantize(uint ib, uint iqs, uint a_offset) {
     const uint s = iqs >> 5;          // sub-block index, 32 values each
     const uint j = iqs & 31;
     const float d = e8m0_to_fp32(data_a[a_offset + ib].e[s]);
-    const float v = e4m3_to_fp32(data_a[a_offset + ib].qs[s][j]);
-    return vec2(v * d, v * d);
+    return vec2(e4m3_to_fp32(data_a[a_offset + ib].qs[s][j]),
+                e4m3_to_fp32(data_a[a_offset + ib].qs[s][j + 1u])) * d;
 }
 vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
     const vec2 v0 = dequantize(ib, iqs, a_offset);
