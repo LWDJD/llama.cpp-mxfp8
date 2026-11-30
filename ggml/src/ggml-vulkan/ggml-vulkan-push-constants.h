@@ -547,6 +547,17 @@ struct vk_op_add_id_push_constants {
     uint32_t s21;
 };
 
+struct vk_mat_mat_scale_push_constants {
+    uint32_t ne0;
+    uint32_t ne1;
+    uint32_t ne2;
+    uint32_t ne3;
+    uint32_t mode;
+    uint32_t ids1;
+    uint32_t ids2;
+    uint32_t snb0;
+    uint32_t snb1;
+};
 struct vk_op_rope_push_constants {
     uint32_t rope_mode;
     uint32_t nrows;

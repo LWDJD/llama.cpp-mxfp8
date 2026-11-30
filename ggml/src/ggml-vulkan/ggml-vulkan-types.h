@@ -900,6 +900,7 @@ struct vk_device_struct {
     vk_pipeline pipeline_upscale_nearest_f32, pipeline_upscale_bilinear_f32, pipeline_upscale_bicubic_f32, pipeline_upscale_bilinear_antialias_f32;
     // [src/dst 0=fp32,1=fp16,2=bf16]
     vk_pipeline pipeline_scale[3];
+    vk_pipeline pipeline_mul_mat_scale_f32;
     vk_pipeline pipeline_log[3];
     vk_pipeline pipeline_tri[3];
     vk_pipeline pipeline_diag[3];

@@ -3850,6 +3850,7 @@ ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_id_f32[w][G
     }
 
     ggml_vk_create_pipeline(device, device->pipeline_add_id_f32, "add_id_f32", add_id_f32_len, add_id_f32_data, "main", 4, sizeof(vk_op_add_id_push_constants), {1, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_mul_mat_scale_f32, "mul_mat_scale_f32", mul_mat_scale_f32_len, mul_mat_scale_f32_data, "main", 3, sizeof(vk_mat_mat_scale_push_constants), {1, 1, 1}, {}, 1);
 
     ggml_vk_create_pipeline(device, device->pipeline_acc_f32, "acc_f32", acc_f32_len, acc_f32_data, "main", 3, sizeof(vk_op_binary_push_constants), {512, 1, 1}, {0, 1}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_set_f32, "set_f32", acc_f32_len, acc_f32_data, "main", 3, sizeof(vk_op_binary_push_constants), {512, 1, 1}, {0, 0}, 1);
@@ -8904,6 +8905,47 @@ static void ggml_vk_mul_mat_vec_id_q_f16(ggml_backend_vk_context * ctx, vk_conte
     if (y_non_contig || quantize_y) {
         ctx->prealloc_y_need_sync = true;
     }
+}
+
+// applies the weight scale of a finished MUL_MAT / MUL_MAT_ID result in place
+// applies the weight scale of a finished MUL_MAT / MUL_MAT_ID result in place
+// applies the weight scale of a finished MUL_MAT / MUL_MAT_ID result in place
+static void ggml_vk_mul_mat_scale(ggml_backend_vk_context * ctx, vk_context& subctx, ggml_tensor * dst) {
+    const ggml_tensor * scale = ggml_get_src_scale(dst, 0);
+    GGML_ASSERT(scale != nullptr && scale->type == GGML_TYPE_F32);
+    GGML_ASSERT(ggml_is_contiguous(dst) && dst->type == GGML_TYPE_F32);
+
+    const bool is_id = dst->op == GGML_OP_MUL_MAT_ID;
+    const ggml_tensor * ids = is_id ? dst->src[2] : nullptr;
+    const ggml_tensor * src0 = dst->src[0];
+
+    // same classification as ggml_compute_forward_mul_mat_id_scale
+    const uint32_t mode = !is_id ? 0u :
+        (scale->ne[0] == dst->ne[0] && scale->ne[1] == src0->ne[2]) ? 2u :
+        (ggml_nelements(scale) == src0->ne[2])                      ? 1u : 0u;
+
+    const vk_mat_mat_scale_push_constants pc = {
+        (uint32_t)dst->ne[0],
+        (uint32_t)dst->ne[1],
+        (uint32_t)dst->ne[2],
+        (uint32_t)dst->ne[3],
+        mode,
+        (uint32_t)(is_id ? ids->nb[0] / sizeof(int32_t) : 0),
+        (uint32_t)(is_id ? ids->nb[1] / sizeof(int32_t) : 0),
+        (uint32_t)(scale->nb[0] / sizeof(float)),
+        (uint32_t)(scale->nb[1] / sizeof(float)),
+    };
+    // the matmul wrote dst earlier in this command buffer
+    ggml_vk_sync_buffers(ctx, subctx);
+
+    const vk_subbuffer d_D     = ggml_vk_tensor_subbuffer(ctx, dst);
+    const vk_subbuffer d_scale = ggml_vk_tensor_subbuffer(ctx, scale);
+    const vk_subbuffer d_ids   = is_id ? ggml_vk_tensor_subbuffer(ctx, ids) : d_scale;
+
+    ggml_pipeline_request_descriptor_sets(ctx, ctx->device->pipeline_mul_mat_scale_f32, 1);
+    ggml_vk_dispatch_pipeline(ctx, subctx, ctx->device->pipeline_mul_mat_scale_f32,
+        { d_D, d_scale, d_ids }, pc, { mode == 0 ? (uint32_t)CEIL_DIV(ggml_nelements(dst), 512) : (uint32_t)(dst->ne[1] * dst->ne[2]), 1, 1 });
+    ggml_vk_sync_buffers(ctx, subctx);
 }
 
 static bool ggml_vk_use_mul_mat_vec_id(const ggml_tensor * dst) {
@@ -13976,10 +14018,16 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
         break;
     case GGML_OP_MUL_MAT:
         ggml_vk_mul_mat(ctx, compute_ctx, cgraph, node_idx);
+        if (ggml_get_src_scale(node, 0) != nullptr) {
+            ggml_vk_mul_mat_scale(ctx, compute_ctx, cgraph->nodes[node_idx + ctx->num_additional_fused_ops]);
+        }
 
         break;
     case GGML_OP_MUL_MAT_ID:
         ggml_vk_mul_mat_id(ctx, compute_ctx, cgraph, node_idx);
+        if (ggml_get_src_scale(node, 0) != nullptr) {
+            ggml_vk_mul_mat_scale(ctx, compute_ctx, cgraph->nodes[node_idx + ctx->num_additional_fused_ops]);
+        }
 
         break;
 
@@ -16746,8 +16794,20 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
     ggml_backend_vk_device_context * ctx = (ggml_backend_vk_device_context *)dev->context;
     const vk_device& device = ggml_vk_get_device(ctx->device);
 
-    if (ggml_get_src_scale(op, 0)) {
-        return false;
+    if (const ggml_tensor * w_scale = ggml_get_src_scale(op, 0)) {
+        // the weight scale is applied by a separate in-place pass after the matmul
+        if (op->op != GGML_OP_MUL_MAT && op->op != GGML_OP_MUL_MAT_ID) {
+            return false;
+        }
+        if (w_scale->type != GGML_TYPE_F32 || !ggml_is_contiguous(w_scale)) {
+            return false;
+        }
+        if (op->op == GGML_OP_MUL_MAT && ggml_nelements(w_scale) != 1) {
+            return false;
+        }
+        if (op->op == GGML_OP_MUL_MAT_ID && ggml_nelements(w_scale) != op->src[0]->ne[2]) {
+            return false;
+        }
     }
 
     const bool uses_bda = (op->op == GGML_OP_IM2COL || op->op == GGML_OP_IM2COL_3D) &&

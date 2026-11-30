@@ -1,0 +1,63 @@
+#version 450
+
+#extension GL_EXT_shader_explicit_arithmetic_types_int32 : require
+
+// Applies the weight scale of a MUL_MAT / MUL_MAT_ID result in place.
+// Mirrors ggml_compute_forward_mul_mat_scale / _mul_mat_id_scale of the CPU backend.
+
+layout (push_constant) uniform parameter
+{
+    uint ne0;      // output rows per slice
+    uint ne1;      // slices along dim 1
+    uint ne2;      // slices along dim 2
+    uint ne3;      // slices along dim 3
+    uint mode;     // 0: per tensor over the whole dst, 1: per expert, 2: per channel per expert
+    uint ids1;     // ids row stride, in elements
+    uint ids2;     // ids token stride, in elements
+    uint snb0;     // scale nb[0], in floats
+    uint snb1;     // scale nb[1], in floats
+} p;
+
+#define BLOCK_SIZE 512
+
+layout(local_size_x = BLOCK_SIZE, local_size_y = 1, local_size_z = 1) in;
+
+layout (binding = 0) buffer D { float data_d[]; };
+layout (binding = 1) readonly buffer SCALE { float data_s[]; };
+layout (binding = 2) readonly buffer IDS { int32_t data_ids[]; };
+
+void main() {
+    const uint slice = gl_WorkGroupID.x;
+
+    if (p.mode == 0) {
+        // per tensor: group boundaries do not matter, walk the whole tensor
+        const uint total = p.ne0 * p.ne1 * p.ne2 * p.ne3;
+        const float s = data_s[0];
+        for (uint i = slice * BLOCK_SIZE + gl_LocalInvocationID.x; i < total; i += gl_NumWorkGroups.x * BLOCK_SIZE) {
+            data_d[i] *= s;
+        }
+        return;
+    }
+
+    const uint i1 = slice % p.ne1;
+    const uint i2 = (slice / p.ne1) % p.ne2;
+    const uint base = slice * p.ne0;
+
+    const int expert = data_ids[i1 * p.ids1 + i2 * p.ids2];
+    if (expert < 0) {
+        return;
+    }
+
+    if (p.mode == 2) {
+        const uint sbase = uint(expert) * p.snb1;
+        for (uint i0 = gl_LocalInvocationID.x; i0 < p.ne0; i0 += BLOCK_SIZE) {
+            data_d[base + i0] *= data_s[sbase + i0 * p.snb0];
+        }
+        return;
+    }
+
+    const float s = data_s[uint(expert)];
+    for (uint i0 = gl_LocalInvocationID.x; i0 < p.ne0; i0 += BLOCK_SIZE) {
+        data_d[base + i0] *= s;
+    }
+}
